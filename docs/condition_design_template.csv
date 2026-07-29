@@ -1,0 +1,5 @@
+condition,order,label,color
+control,1,Control,#666666
+treatment1,2,Treatment 1,#1f77b4
+treatment2,3,Treatment 2,#ff7f0e
+treatment3,4,Treatment 3,#2ca02c
