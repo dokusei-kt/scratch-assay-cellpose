@@ -90,8 +90,6 @@ pip install tifffile matplotlib
 
 ## Example data
 
-## Example data
-
 A minimal example dataset is provided for testing the pipeline from **Option B (Whole-well TIFF images)**.
 
 The dataset contains cropped whole-well TIFF images extracted from a larger experiment, allowing users to test the workflow from image preparation through Cellpose segmentation and quality control.
