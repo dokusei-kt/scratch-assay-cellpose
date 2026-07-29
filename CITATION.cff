@@ -1,0 +1,10 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as follows."
+title: "Scratch-assay Cellpose image analysis pipeline"
+type: software
+authors:
+  - family-names: "Kimura"
+    given-names: "Tomoki"
+    orcid: "https://orcid.org/my-orcid?orcid=0000-0002-5138-5882"
+repository-code: "https://github.com/dokusei-kt/scratch-assay-cellpose"
+license: "MIT"
