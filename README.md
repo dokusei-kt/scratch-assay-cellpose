@@ -6,6 +6,7 @@ This repository provides a reproducible image analysis pipeline for scratch assa
 
 The pipeline performs image preparation, Cellpose-based segmentation, quality control (QC), and statistical analysis in R. It was developed for quantitative analysis of wound-healing (scratch) assays using whole-well images.
 
+![Overview of the scratch assay analysis workflow](docs/images/scratch_assay_analysis_workflow.png)
 ---
 
 ## Features
