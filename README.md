@@ -103,9 +103,7 @@ scratch-assay-data/
 
 ## Citation
 
-If you use this pipeline, please cite the associated manuscript:
-> Kimura T., et al.
-> Manuscript under review.
+If you use this pipeline, please cite the associated manuscript. Citation details will be added upon publication.
 
 ---
 
