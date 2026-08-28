@@ -5,6 +5,6 @@ type: software
 authors:
   - family-names: "Kimura"
     given-names: "Tomoki"
-    orcid: "https://orcid.org/my-orcid?orcid=0000-0002-5138-5882"
+    orcid: "https://orcid.org/0000-0002-5138-5882"
 repository-code: "https://github.com/dokusei-kt/scratch-assay-cellpose"
 license: "MIT"
