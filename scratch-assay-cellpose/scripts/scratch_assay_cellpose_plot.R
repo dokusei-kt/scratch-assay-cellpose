@@ -152,16 +152,11 @@ CONDITION_DESIGN_PATH <- get_cfg(
 OUT_DIR <- RUN_DIR
 
 PLOT_DATA_DIR <- file.path(OUT_DIR, "plot_data")
+PLOT_OUTPUT_DIR <- file.path(OUT_DIR, "plot_output")
+
 dir.create(PLOT_DATA_DIR, showWarnings = FALSE, recursive = TRUE)
+dir.create(PLOT_OUTPUT_DIR, showWarnings = FALSE, recursive = TRUE)
 
-# ============================================
-# Output files
-# ============================================
-
-PLOT_OUT_FILE <- file.path(
-  OUT_DIR,
-  sprintf("ScratchAssay_%s_overview.png", RUN_NAME)
-)
 
 # --------------------------------------------
 # Load slice-level data
@@ -669,21 +664,27 @@ p7_summary <- p7_raw %>%
 # from the linear model.
 
 make_lm_condition_letters <- function(
-    fit, 
-    condition_levels, 
+    fit,
+    condition_levels,
     width_c_ref = 0
-  ) {
+) {
 
   out <- list(
     letters = NULL,
     p_display = NA_real_,
     contrasts = tibble::tibble(),
-    joint = tibble::tibble()
+    vs_control = tibble::tibble(),
+    joint = tibble::tibble(),
+    emmeans = tibble::tibble(),
+    model_info = tibble::tibble()
   )
 
   if (length(condition_levels) < 2) {
     return(out)
   }
+
+  control_condition <- condition_levels[1]
+  adjust_method <- "tukey"
 
   emm <- emmeans::emmeans(
     fit,
@@ -691,57 +692,166 @@ make_lm_condition_letters <- function(
     at = list(width_c = width_c_ref)
   )
 
-  # Overall condition test. This is mainly for display/export.
+  emmeans_tbl <- summary(
+    emm,
+    infer = c(TRUE, TRUE)
+  ) %>%
+    tibble::as_tibble()
+
   joint_tbl <- tryCatch(
-    as_tibble(emmeans::joint_tests(fit, at = list(width_c = width_c_ref))),
+    emmeans::joint_tests(
+      fit,
+      at = list(width_c = width_c_ref)
+    ) %>%
+      tibble::as_tibble(),
     error = function(e) tibble::tibble()
   )
 
   if (nrow(joint_tbl) > 0 && "model term" %in% names(joint_tbl)) {
-    cond_joint <- joint_tbl %>% dplyr::filter(.data[["model term"]] == "condition")
+    cond_joint <- joint_tbl %>%
+      dplyr::filter(.data[["model term"]] == "condition")
+
     if (nrow(cond_joint) > 0 && "p.value" %in% names(cond_joint)) {
       out$p_display <- cond_joint$p.value[1]
     }
   }
 
-  adjust_method <- "tukey"
-
   contrast_tbl <- summary(
-    pairs(emm, adjust = adjust_method),
+    pairs(
+      emm,
+      adjust = adjust_method
+    ),
     infer = c(TRUE, TRUE)
   ) %>%
-    as_tibble()
+    tibble::as_tibble()
+
+  contrast_parts <- stringr::str_split_fixed(
+    contrast_tbl$contrast,
+    " - ",
+    2
+  )
+
+  vs_control_tbl <- contrast_tbl %>%
+    dplyr::mutate(
+      condition_1 = contrast_parts[, 1],
+      condition_2 = contrast_parts[, 2]
+    ) %>%
+    dplyr::filter(
+      condition_1 == control_condition |
+        condition_2 == control_condition
+    ) %>%
+    dplyr::mutate(
+      control = control_condition,
+      treatment = dplyr::if_else(
+        condition_1 == control_condition,
+        condition_2,
+        condition_1
+      ),
+
+      # 出力は常に treatment - control に統一
+      estimate = dplyr::if_else(
+        condition_1 == control_condition,
+        -estimate,
+        estimate
+      ),
+      t.ratio = dplyr::if_else(
+        condition_1 == control_condition,
+        -t.ratio,
+        t.ratio
+      ),
+
+      # 信頼区間の向きも treatment - control に合わせる
+      lower.CL_new = dplyr::if_else(
+        condition_1 == control_condition,
+        -upper.CL,
+        lower.CL
+      ),
+      upper.CL_new = dplyr::if_else(
+        condition_1 == control_condition,
+        -lower.CL,
+        upper.CL
+      ),
+
+      significance = dplyr::case_when(
+        p.value < 0.001 ~ "***",
+        p.value < 0.01  ~ "**",
+        p.value < 0.05  ~ "*",
+        TRUE            ~ "ns"
+      )
+    ) %>%
+    dplyr::transmute(
+      control,
+      treatment,
+      estimate,
+      SE,
+      df,
+      lower.CL = lower.CL_new,
+      upper.CL = upper.CL_new,
+      t.ratio,
+      p.value,
+      significance
+    )
+
+  model_info_tbl <- tibble::tibble(
+    response = all.vars(stats::formula(fit))[1],
+    model = paste(deparse(stats::formula(fit)), collapse = " "),
+    reference_width_c = width_c_ref,
+    control_condition = control_condition,
+    emmeans_specification = "condition at fixed width_c",
+    p_adjustment = adjust_method,
+    r_version = R.version.string,
+    emmeans_version = as.character(utils::packageVersion("emmeans"))
+  )
 
   out$contrasts <- contrast_tbl
+  out$vs_control <- vs_control_tbl
   out$joint <- joint_tbl
+  out$emmeans <- emmeans_tbl
+  out$model_info <- model_info_tbl
 
   if (length(condition_levels) == 2) {
     p_pair <- contrast_tbl$p.value[1]
     out$p_display <- p_pair
+
     out$letters <- tibble::tibble(
       condition = factor(condition_levels, levels = condition_levels),
-      .letters = if (is.na(p_pair) || p_pair >= 0.05) c("a", "a") else c("a", "b")
+      .letters = if (
+        is.na(p_pair) || p_pair >= 0.05
+      ) {
+        c("a", "a")
+      } else {
+        c("a", "b")
+      }
     )
+
     return(out)
   }
 
   pvals <- contrast_tbl$p.value
-  names(pvals) <- gsub(" - ", "-", contrast_tbl$contrast, fixed = TRUE)
+  names(pvals) <- gsub(
+    " - ",
+    "-",
+    contrast_tbl$contrast,
+    fixed = TRUE
+  )
+
   pvals_clean <- pvals[!is.na(pvals)]
 
   if (length(pvals_clean) > 0) {
-
     cld <- multcompView::multcompLetters(pvals_clean)$Letters
 
     letters_tmp <- tibble::tibble(
-      condition = sub(" .*", "", names(cld)),
+      condition = names(cld),
       .letters = unname(cld)
     )
 
     out$letters <- tibble::tibble(
       condition = factor(condition_levels, levels = condition_levels)
     ) %>%
-      dplyr::left_join(letters_tmp, by = "condition")
+      dplyr::left_join(
+        letters_tmp,
+        by = "condition"
+      )
   }
 
   out
@@ -764,7 +874,10 @@ lm_stats_p7 <- make_lm_condition_letters(
 letters_df_p7 <- lm_stats_p7$letters
 p_display_p7  <- lm_stats_p7$p_display
 lm_contrasts_p7 <- lm_stats_p7$contrasts
+lm_vs_control_p7 <- lm_stats_p7$vs_control
 lm_joint_p7 <- lm_stats_p7$joint
+lm_emmeans_p7 <- lm_stats_p7$emmeans
+lm_model_info_p7 <- lm_stats_p7$model_info
 
 # ============================================
 # Plot p7
@@ -1006,7 +1119,10 @@ lm_stats_p7_wf <- make_lm_condition_letters(
 letters_df_p7_wf <- lm_stats_p7_wf$letters
 p_display_p7_wf  <- lm_stats_p7_wf$p_display
 lm_contrasts_p7_wf <- lm_stats_p7_wf$contrasts
+lm_vs_control_p7_wf <- lm_stats_p7_wf$vs_control
 lm_joint_p7_wf <- lm_stats_p7_wf$joint
+lm_emmeans_p7_wf <- lm_stats_p7_wf$emmeans
+lm_model_info_p7_wf <- lm_stats_p7_wf$model_info
 
 # ----------------------------
 # Plot
@@ -1306,25 +1422,6 @@ print(final_plot)
 
 timestamp <- format(Sys.time(), "%Y%m%d-%H%M%S")
 
-# ---- relative migration index (slice level) ----
-REL_MIG_FILE <- file.path(
-  OUT_DIR,
-  sprintf(
-    "ScratchAssay_%s_relativeMigrationIndex_sliceLevel.csv",
-    RUN_NAME
-  )
-)
-
-write_csv(
-  p7_raw,
-  REL_MIG_FILE
-)
-
-message(
-  "Saved relative migration index (slice level):\n  ",
-  REL_MIG_FILE
-)
-
 # ============================================
 # Save plot data
 # ============================================
@@ -1342,13 +1439,6 @@ base_slice_cols <- c(
   "migration_norm", "migration_ratio"
 )
 
-make_stats_tbl <- function(plot_name, p_value, test_name = "linear model condition comparison") {
-  tibble::tibble(
-    plot = plot_name,
-    test = test_name,
-    p_value = p_value
-  )
-}
 
 empty_letters_tbl <- function() {
   tibble::tibble(
@@ -1360,62 +1450,100 @@ empty_letters_tbl <- function() {
 
 p7_plot_data_file <- file.path(
   PLOT_DATA_DIR,
-  sprintf("ScratchAssay_%s_RMI_sliceLevel.csv", RUN_NAME)
+  sprintf("RMI_sliceLevel.csv", RUN_NAME)
 )
 
 p7_summary_file <- file.path(
   PLOT_DATA_DIR,
-  sprintf("ScratchAssay_%s_RMI_summary.csv", RUN_NAME)
+  sprintf("RMI_summary.csv", RUN_NAME)
 )
 
 p7_letters_file <- file.path(
   PLOT_DATA_DIR,
-  sprintf("ScratchAssay_%s_RMI_letters.csv", RUN_NAME)
-)
-
-p7_stats_file <- file.path(
-  PLOT_DATA_DIR,
-  sprintf("ScratchAssay_%s_RMI_stats.csv", RUN_NAME)
+  sprintf("RMI_letters.csv", RUN_NAME)
 )
 
 p7_wf_plot_data_file <- file.path(
   PLOT_DATA_DIR,
-  sprintf("ScratchAssay_%s_RMI_widthFiltered_sliceLevel.csv", RUN_NAME)
+  sprintf("RMI_wf_sliceLevel.csv", RUN_NAME)
 )
 
 p7_wf_summary_file <- file.path(
   PLOT_DATA_DIR,
-  sprintf("ScratchAssay_%s_RMI_widthFiltered_summary.csv", RUN_NAME)
+  sprintf("RMI_wf_summary.csv", RUN_NAME)
 )
 
 p7_wf_letters_file <- file.path(
   PLOT_DATA_DIR,
-  sprintf("ScratchAssay_%s_RMI_widthFiltered_letters.csv", RUN_NAME)
-)
-
-p7_wf_stats_file <- file.path(
-  PLOT_DATA_DIR,
-  sprintf("ScratchAssay_%s_RMI_widthFiltered_stats.csv", RUN_NAME)
+  sprintf("RMI_wf_letters.csv", RUN_NAME)
 )
 
 p7_lm_contrasts_file <- file.path(
   PLOT_DATA_DIR,
-  sprintf("ScratchAssay_%s_RMI_LM_condition_contrasts.csv", RUN_NAME)
+  sprintf("RMI_LM_condition_contrasts.csv", RUN_NAME)
 )
 
 p7_lm_joint_file <- file.path(
   PLOT_DATA_DIR,
-  sprintf("ScratchAssay_%s_RMI_LM_joint_tests.csv", RUN_NAME)
+  sprintf("RMI_LM_joint_tests.csv", RUN_NAME)
 )
 
 p7_wf_lm_contrasts_file <- file.path(
   PLOT_DATA_DIR,
-  sprintf("ScratchAssay_%s_RMI_widthFiltered_LM_condition_contrasts.csv", RUN_NAME)
+  sprintf("RMI_wf_LM_condition_contrasts.csv", RUN_NAME)
 )
 
 p7_wf_lm_joint_file <- file.path(
   PLOT_DATA_DIR,
-  sprintf("ScratchAssay_%s_RMI_widthFiltered_LM_joint_tests.csv", RUN_NAME)
+  sprintf("RMI_wf_LM_joint_tests.csv", RUN_NAME)
+)
+
+p7_lm_vs_control_file <- file.path(
+  PLOT_DATA_DIR,
+  sprintf(
+    "RMI_LM_vs_control_tukey.csv",
+    RUN_NAME
+  )
+)
+
+p7_lm_emmeans_file <- file.path(
+  PLOT_DATA_DIR,
+  sprintf(
+    "RMI_LM_emmeans.csv",
+    RUN_NAME
+  )
+)
+
+p7_lm_model_info_file <- file.path(
+  PLOT_DATA_DIR,
+  sprintf(
+    "RMI_LM_model_info.csv",
+    RUN_NAME
+  )
+)
+
+p7_wf_lm_vs_control_file <- file.path(
+  PLOT_DATA_DIR,
+  sprintf(
+    "RMI_wf_LM_vs_control_tukey.csv",
+    RUN_NAME
+  )
+)
+
+p7_wf_lm_emmeans_file <- file.path(
+  PLOT_DATA_DIR,
+  sprintf(
+    "RMI_wf_LM_emmeans.csv",
+    RUN_NAME
+  )
+)
+
+p7_wf_lm_model_info_file <- file.path(
+  PLOT_DATA_DIR,
+  sprintf(
+    "RMI_wf_LM_model_info.csv",
+    RUN_NAME
+  )
 )
 
 write_csv(
@@ -1434,21 +1562,6 @@ write_csv(
 )
 
 write_csv(
-  make_stats_tbl("RMI", p_display_p7),
-  p7_stats_file
-)
-
-write_csv(
-  lm_contrasts_p7,
-  p7_lm_contrasts_file
-)
-
-write_csv(
-  lm_joint_p7,
-  p7_lm_joint_file
-)
-
-write_csv(
   select_existing(p7_raw_wf, base_slice_cols),
   p7_wf_plot_data_file
 )
@@ -1463,19 +1576,61 @@ write_csv(
   p7_wf_letters_file
 )
 
+
+# ----------------------------
+# Save detailed LM statistics
+# ----------------------------
+
+# All data
 write_csv(
-  make_stats_tbl("RMI_widthFiltered", p_display_p7_wf),
-  p7_wf_stats_file
+  lm_contrasts_p7,
+  p7_lm_contrasts_file
 )
 
+write_csv(
+  lm_vs_control_p7,
+  p7_lm_vs_control_file
+)
+
+write_csv(
+  lm_joint_p7,
+  p7_lm_joint_file
+)
+
+write_csv(
+  lm_emmeans_p7,
+  p7_lm_emmeans_file
+)
+
+write_csv(
+  lm_model_info_p7,
+  p7_lm_model_info_file
+)
+
+# Width-filtered data
 write_csv(
   lm_contrasts_p7_wf,
   p7_wf_lm_contrasts_file
 )
 
 write_csv(
+  lm_vs_control_p7_wf,
+  p7_wf_lm_vs_control_file
+)
+
+write_csv(
   lm_joint_p7_wf,
   p7_wf_lm_joint_file
+)
+
+write_csv(
+  lm_emmeans_p7_wf,
+  p7_wf_lm_emmeans_file
+)
+
+write_csv(
+  lm_model_info_p7_wf,
+  p7_wf_lm_model_info_file
 )
 
 # Copy configuration files used for plotting.
@@ -1505,11 +1660,10 @@ message(
 # ============================================
 
 PLOT_OUT_FILE_PNG <- file.path(
-  OUT_DIR,
+  PLOT_OUTPUT_DIR,
   sprintf(
-    "ScratchAssay_%s_overview_%s.png",
-    RUN_NAME,
-    timestamp
+    "ScratchAssay_overview_%s.png",
+    RUN_NAME
   )
 )
 
@@ -1527,11 +1681,10 @@ ggsave(
 # ============================================
 
 PLOT_OUT_FILE_SVG <- file.path(
-  OUT_DIR,
+  PLOT_OUTPUT_DIR,
   sprintf(
-    "ScratchAssay_%s_overview_%s.svg",
-    RUN_NAME,
-    timestamp
+    "ScratchAssay_overview_%s.svg",
+    RUN_NAME
   )
 )
 
