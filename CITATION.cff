@@ -6,5 +6,6 @@ authors:
   - family-names: "Kimura"
     given-names: "Tomoki"
     orcid: "https://orcid.org/0000-0002-5138-5882"
+version: "1.0.0"
 repository-code: "https://github.com/dokusei-kt/scratch-assay-cellpose"
 license: "MIT"
